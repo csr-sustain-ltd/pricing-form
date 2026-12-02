@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="build-version" content="2026-11-19-02">
+<meta name="build-version" content="2026-12-02-01">
 <title>EPC and DEC pricing – CSR Sustain</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -416,6 +416,9 @@ function toast(msg){ $$(".toast").forEach(t => t.remove()); const t = document.c
 /* ---------- settings and quotes ---------- */
 const SVC_COLS = [["epc","EPC levels 3–4"],["epc5","EPC level 5"],["dec","DEC"],["mees","MEES"]];
 const BAND_LIMITS = [100, 250, 500, 1000, 2500, 5000, 10000, 20000, ""];
+/* DEC rate card (December 2026): bands A–F, fee per certificate excluding VAT */
+const DEC_BANDS = [[1000, 425], [2500, 575], [5000, 725], [10000, 875], [20000, 975], ["", 1350]];
+const PRICING_VERSION = 2;   // raise when a rate card update must reach settings already saved in people's browsers
 function defaultBands(fees){ return BAND_LIMITS.map((u, i) => ({id:uid(), upTo:u, fee:fees ? fees[i] : ""})); }
 const colFor = l => l.cert === "DEC" ? "dec" : l.cert === "MEES" ? "mees" : (l.level === "5" ? "epc5" : "epc");
 const isBanded = col => !!(S().pricing && S().pricing[col] && S().pricing[col].method === "bands");
@@ -450,7 +453,7 @@ function defaultSettings(){
     pricing:{
       epc:{method:"bands", bands:defaultBands([255,295,340,425,595,850,1190,1665,""])},
       epc5:{method:"rate", bands:defaultBands()},
-      dec:{method:"rate", bands:defaultBands()},
+      dec:{method:"bands", bands:DEC_BANDS.map(([u, f]) => ({id:uid(), upTo:u, fee:f}))},
       mees:{method:"rate", bands:defaultBands()}
     },
     mileageRate:0.55, hourRate:40,
@@ -480,6 +483,10 @@ function mergeSettings(d){
   out.pricing = {};
   SVC_COLS.forEach(([k]) => { const p = (d.pricing || {})[k] || {}; out.pricing[k] = {method:p.method ? (p.method === "bands" ? "bands" : "rate") : base.pricing[k].method, bands:Array.isArray(p.bands) ? p.bands.map(b => Object.assign({id:uid(), upTo:"", fee:""}, b)) : base.pricing[k].bands}; });
   ["scope","deliverables"].forEach(k => { out[k] = Object.assign({}, base[k], d[k] || {}); });
+  /* one-off updates to saved settings: version 2 brings in the DEC rate card wherever no DEC band fees have been entered yet,
+     so anyone who has already set their own DEC fees keeps them */
+  if((num(d.pricingVersion) || 0) < 2 && !out.pricing.dec.bands.some(b => num(b.fee) !== null)) out.pricing.dec = base.pricing.dec;
+  out.pricingVersion = PRICING_VERSION;
   out.team = d.team || [];
   return out;
 }
