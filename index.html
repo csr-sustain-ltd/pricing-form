@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="build-version" content="2026-12-02-01">
+<meta name="build-version" content="2026-12-17-01">
 <title>EPC and DEC pricing – CSR Sustain</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -418,7 +418,7 @@ const SVC_COLS = [["epc","EPC levels 3–4"],["epc5","EPC level 5"],["dec","DEC"
 const BAND_LIMITS = [100, 250, 500, 1000, 2500, 5000, 10000, 20000, ""];
 /* DEC rate card (December 2026): bands A–F, fee per certificate excluding VAT */
 const DEC_BANDS = [[1000, 425], [2500, 575], [5000, 725], [10000, 875], [20000, 975], ["", 1350]];
-const PRICING_VERSION = 2;   // raise when a rate card update must reach settings already saved in people's browsers
+const PRICING_VERSION = 3;   // raise when a rate card update must reach settings already saved in people's browsers
 function defaultBands(fees){ return BAND_LIMITS.map((u, i) => ({id:uid(), upTo:u, fee:fees ? fees[i] : ""})); }
 const colFor = l => l.cert === "DEC" ? "dec" : l.cert === "MEES" ? "mees" : (l.level === "5" ? "epc5" : "epc");
 const isBanded = col => !!(S().pricing && S().pricing[col] && S().pricing[col].method === "bands");
@@ -457,7 +457,7 @@ function defaultSettings(){
       mees:{method:"rate", bands:defaultBands()}
     },
     mileageRate:0.55, hourRate:40,
-    lodgement:{epc:40, dec:"", mees:""},
+    lodgement:{epc:40, dec:40, mees:""},
     rounding:{to:10, apply:"total"},          // round the total including VAT (or "net") to the nearest £10
     programme:{surveyDays:10, reportDays:5},  // default working days; change when the team is busy
     scope:{
@@ -486,6 +486,8 @@ function mergeSettings(d){
   /* one-off updates to saved settings: version 2 brings in the DEC rate card wherever no DEC band fees have been entered yet,
      so anyone who has already set their own DEC fees keeps them */
   if((num(d.pricingVersion) || 0) < 2 && !out.pricing.dec.bands.some(b => num(b.fee) !== null)) out.pricing.dec = base.pricing.dec;
+  /* version 3: £40 lodgement fee for each DEC, wherever no DEC lodgement fee had been entered yet */
+  if((num(d.pricingVersion) || 0) < 3 && num(out.lodgement.dec) === null) out.lodgement.dec = base.lodgement.dec;
   out.pricingVersion = PRICING_VERSION;
   out.team = d.team || [];
   return out;
@@ -562,7 +564,7 @@ const newExpense = (type = "Accommodation") => ({id:uid(), type, desc:"", qty:"1
 function newQuote(){
   return {id:uid(), ref:"", date:today(), preparedBy:STAFF.includes(ME.name()) ? ME.name() : "", client:{org:"", contact:"", email:"", phone:"", address:""},
     programme:{surveyDays:S().programme.surveyDays, reportDays:S().programme.reportDays, note:""},
-    lines:[newLine()], expenses:[], travel:{start:S().travel.base, startLabel:S().travel.baseLabel, mode:S().travel.mode, result:null, manual:false, manualMiles:"", manualHours:"", manualMins:"", manualNote:""},
+    lines:[newLine()], expenses:[], travel:{start:S().travel.base, startLabel:S().travel.baseLabel, mode:S().travel.mode, result:null, manual:false, manualMiles:"", manualHours:"", manualMins:"", manualNote:"", hourRate:""},
     discountMode:"auto", manualPct:"", manualReason:"", notes:"", status:"draft", approval:null, rejection:null, history:[], createdAt:nowISO(), updatedAt:nowISO(), saved:false};
 }
 function refFor(){ const d = new Date(); return (S().prefix || "Q") + "-" + String(d.getFullYear()).slice(2) + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0") + "-" + Math.random().toString(36).slice(2, 5).toUpperCase(); }
@@ -625,6 +627,8 @@ function splitParts(l){
   const target = mode === "pct" ? 100 : total;
   return {mode, parts, sum:Math.round(sum * 100) / 100, target, balanced:Math.abs(sum - target) < (mode === "pct" ? 0.05 : 0.5), col};
 }
+/* travel time rate: the rate entered on this quote, otherwise the standard rate from Settings */
+function hourRateOf(q){ const v = num(q && q.travel && q.travel.hourRate); return v !== null ? v : (num(S().hourRate) || 0); }
 /* card-rate charges, less any quantity discount (card rates only), plus lodgement and travel;
    the result is rounded to the nearest £10 */
 function price(q){
@@ -642,7 +646,8 @@ function price(q){
     const ok = r.rate !== null && area !== null && area > 0;
     return {l, rate:r.rate, card:r.card, overridden:r.overridden, type:r.type, col:r.col, area, charge:ok ? r2(area * r.rate) : 0, ok}; });
   const tf = travelFigures(q);
-  const mileage = r2(tf.miles * S().mileageRate), time = r2(tf.hours * S().hourRate), travel = r2(mileage + time);
+  const hourRate = hourRateOf(q);
+  const mileage = r2(tf.miles * S().mileageRate), time = r2(tf.hours * hourRate), travel = r2(mileage + time);
   const areaTotal = r2(lines.reduce((s, x) => s + x.charge, 0));
   const disc = discountFor(q);
   const discount = r2(areaTotal * disc.pct / 100);
@@ -660,7 +665,7 @@ function price(q){
   const rounding = r2(net - raw);
   const showExp = !!S().showExpenses && expTotal > 0;
   const professional = r2(net - lodgement - (showExp ? expTotal : 0));   // what the client sees: fees for survey, assessment and travel (and expenses, unless shown separately)
-  return {lines, tf, mileage, time, travel, areaTotal, disc, discount, expenses, expTotal, showExp, nEpc, nDec, nMees, feeEpc, feeDec, feeMees, lodgement, raw, rounding, net, vat, total, professional, subtotal:raw};
+  return {hourRate, hourRateChanged:num(q.travel && q.travel.hourRate) !== null && num(q.travel.hourRate) !== num(S().hourRate), lines, tf, mileage, time, travel, areaTotal, disc, discount, expenses, expTotal, showExp, nEpc, nDec, nMees, feeEpc, feeDec, feeMees, lodgement, raw, rounding, net, vat, total, professional, subtotal:raw};
 }
 function problems(q){
   const p = price(q), out = [];
@@ -1289,8 +1294,9 @@ function travelSection(p){
     return `<div class="journey"><b style="font-size:13.5px">${r.journeys.length > 1 ? "Trip " + (ji + 1) + " – " : ""}${(j.km * KM_MI).toFixed(1)} miles, ${hm(j.hours)}</b>
       <ul class="legs">${names.slice(0, -1).map((nm, i) => `<li><i class="${i === 0 ? "s" : ""}">${i === 0 ? "★" : i}</i><span>${esc(nm)} → ${esc(names[i + 1])}</span><span class="num">${j.legs[i] ? j.legs[i].mi.toFixed(1) + " mi · " + Math.round(j.legs[i].h * 60) + " min" : ""}</span></li>`).join("")}</ul></div>`;
   }).join("");
-  return `<div class="box-h"><h2><span class="n">2</span>Travel</h2><span class="hint">£${S().mileageRate} per mile · £${S().hourRate} per hour</span></div><div class="box-b">
-    <div class="grid3">
+  return `<div class="box-h"><h2><span class="n">2</span>Travel</h2><span class="hint">£${S().mileageRate} per mile · £${p.hourRate} per hour${p.hourRateChanged ? " (changed for this quote)" : ""}</span></div><div class="box-b">
+    <div class="grid4">
+      <div class="field"><label for="tr-hour">Travel time rate (£ per hour)</label><input id="tr-hour" data-t="hourRate" type="number" inputmode="decimal" min="0" step="any" value="${esc(t.hourRate)}" placeholder="${esc(S().hourRate)} (standard)"></div>
       <div class="field"><label for="tr-start">Start and finish (postcode)</label><input id="tr-start" data-t="start" value="${esc(t.start)}" autocapitalize="characters"></div>
       <div class="field"><label for="tr-label">Start label</label><input id="tr-label" data-t="startLabel" value="${esc(t.startLabel)}" placeholder="e.g. CSR Sustain office"></div>
       <div class="field"><label for="tr-mode">Journeys</label><select id="tr-mode" data-t="mode">${opt("round", "One round trip visiting every building", t.mode)}${opt("separate", "A separate return trip for each building", t.mode)}</select></div>
@@ -1305,7 +1311,7 @@ function travelSection(p){
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button class="btn small" data-act="calctravel">Work out again</button>${r ? `<button class="btn small" data-act="gmaps">Check in Google Maps</button>` : ""}</div>
         <label style="display:flex;gap:8px;align-items:center;margin-top:14px;font-size:14px"><input type="checkbox" data-t="manual" ${t.manual ? "checked" : ""}> Enter the travel figures by hand</label>
         ${t.manual ? `<div class="grid3" style="margin-top:8px">${fld("t.manualMiles", "Return miles", t.manualMiles, "number")}${fld("t.manualHours", "Hours", t.manualHours, "number")}${fld("t.manualMins", "Minutes", t.manualMins, "number")}</div>${fld("t.manualNote", "Why by hand?", t.manualNote)}` : ""}
-        <p class="calc" style="margin-top:10px">${tf.miles.toFixed(1)} miles × £${S().mileageRate} = <strong>${gbp(p.mileage)}</strong> · ${hm(tf.hours)} × £${S().hourRate} = <strong>${gbp(p.time)}</strong></p>
+        <p class="calc" style="margin-top:10px">${tf.miles.toFixed(1)} miles × £${S().mileageRate} = <strong>${gbp(p.mileage)}</strong> · ${hm(tf.hours)} × £${p.hourRate} = <strong>${gbp(p.time)}</strong></p>
       </div>
     </div>
   </div>`;
@@ -1328,7 +1334,7 @@ function ledgerInner(p, probs){
       ${p.lines.map((x, i) => `<li class="${x.ok ? "" : "missing"}"><span>${esc(x.l.cert)}${x.col === "epc5" ? " L5" : ""} – ${esc(x.l.site || "Building " + (i + 1))}<small>${x.area > 0 ? x.area.toLocaleString("en-GB") + " m²" : "no area"}${x.banded ? (x.band ? " · " + x.band.label + " band" : "") + (x.ok ? "" : " · fee to set") : " × " + (x.rate !== null ? gbp(x.rate) : "no rate")}${x.type ? " · " + esc(x.type.type) : ""}</small></span><span class="num">${x.ok ? gbp(x.charge) : "–"}</span></li>`).join("")}
       <li class="disc"><span>${esc(p.disc.label)}<small>on card-rate charges only</small></span><span class="num">${p.discount ? "−" + gbp(p.discount) : gbp(0)}</span></li>
       <li><span>Mileage<small>${p.tf.miles.toFixed(1)} miles × £${S().mileageRate}</small></span><span class="num">${gbp(p.mileage)}</span></li>
-      <li><span>Travel time<small>${hm(p.tf.hours)} × £${S().hourRate}</small></span><span class="num">${gbp(p.time)}</span></li>
+      <li><span>Travel time<small>${hm(p.tf.hours)} × £${p.hourRate}${p.hourRateChanged ? " (changed)" : ""}</small></span><span class="num">${gbp(p.time)}</span></li>
       ${p.expTotal ? `<li><span>Other costs<small>${esc(p.expenses.map(x => x.e.type.toLowerCase()).filter((v, i, a) => a.indexOf(v) === i).join(", "))}</small></span><span class="num">${gbp(p.expTotal)}</span></li>` : ""}
       <li><span>Lodgement fees<small>${lodgeText(p) || "none"}</small></span><span class="num">${gbp(p.lodgement)}</span></li>
       <li><span>Rounding<small>${S().rounding.apply === "net" || !S().vat.apply ? "price before VAT" : "total including VAT"} to the nearest £${S().rounding.to}</small></span><span class="num">${p.rounding >= 0 ? "+" : "−"}${gbp(Math.abs(p.rounding))}</span></li>
@@ -1401,6 +1407,7 @@ function bindQuote(){
     if(el.dataset.ex){ const ex = Q.expenses.find(x => x.id === el.closest("[data-exp]").dataset.exp); ex[el.dataset.ex] = el.value; priceChange = true; if(e.type === "change" && el.dataset.ex === "type") redraw = true; }
     if(el.dataset.t){ const k = el.dataset.t;
       if(k === "manual"){ Q.travel.manual = el.checked; priceChange = true; redraw = true; }
+      else if(k === "hourRate"){ Q.travel.hourRate = el.value; priceChange = true; if(e.type === "change") redraw = true; }
       else { Q.travel[k] = el.value; if(e.type === "change" && (k === "start" || k === "mode")){ if(k === "start"){ Q.travel.start = normPC(el.value); } travelChange = true; } } }
     if(priceChange) touched();
     if(travelChange) scheduleTravel();
@@ -1733,7 +1740,7 @@ function approvalCard(q, appr){
       <ul class="mini-lines">${p.lines.map(x => x.banded ? `<li><span>${esc(x.l.cert)}${x.col === "epc5" ? " (level 5)" : ""} – ${esc(x.l.site || "Building")}, ${x.area ? x.area.toLocaleString("en-GB") + " m²" : "–"}${x.band ? " (" + esc(x.band.label) + " band)" : ""}${x.overridden ? " <b>(fee changed: " + esc(x.l.reason) + ")</b>" : ""}</span><span class="num">${gbp(x.charge)}</span></li>` : x.split ? `<li><span>${esc(x.l.cert)}${x.col === "epc5" ? " (level 5)" : ""} – ${esc(x.l.site || "Building")}, ${x.area ? x.area.toLocaleString("en-GB") + " m²" : "–"} <b>split by use${x.l.split.mode === "pct" ? " (estimated)" : ""}:</b> ${x.split.parts.map(pt => esc(pt.type ? pt.type.type : "?") + " " + pt.pct + "% × " + (pt.rate !== null ? gbp(pt.rate) : "–")).join(", ")}</span><span class="num">${gbp(x.charge)}</span></li>` : `<li><span>${esc(x.l.cert)}${x.col === "epc5" ? " (level 5)" : ""} – ${esc(x.l.site || "Building")}, ${x.area ? x.area.toLocaleString("en-GB") + " m²" : "–"} × ${x.rate !== null ? gbp(x.rate) : "–"}${x.overridden ? " <b>(rate changed: " + esc(x.l.reason) + ")</b>" : ""}</span><span class="num">${gbp(x.charge)}</span></li>`).join("")}
         ${p.expenses.map(x => `<li><span>${esc(x.e.type)}${x.e.desc ? " – " + esc(x.e.desc) : ""}: ${esc(x.e.qty)} × ${gbp(num(x.e.unit) || 0)}</span><span class="num">${gbp(x.amount)}</span></li>`).join("")}
         <li><span>Lodgement fees</span><span class="num">${gbp(p.lodgement)}</span></li>
-        <li><span>Travel: ${p.tf.miles.toFixed(1)} miles, ${hm(p.tf.hours)} (${p.tf.source === "route" ? "driving route" : p.tf.source === "manual" ? "entered by hand: " + esc(q.travel.manualNote) : "estimate"})</span><span class="num">${gbp(p.mileage + p.time)}</span></li>
+        <li><span>Travel: ${p.tf.miles.toFixed(1)} miles, ${hm(p.tf.hours)}${p.hourRateChanged ? " at <b>£" + p.hourRate + " per hour (standard £" + S().hourRate + ")</b>" : ""} (${p.tf.source === "route" ? "driving route" : p.tf.source === "manual" ? "entered by hand: " + esc(q.travel.manualNote) : "estimate"})</span><span class="num">${gbp(p.mileage + p.time)}</span></li>
         ${p.discount ? `<li><span>${esc(p.disc.label)} on card rates${q.discountMode === "manual" ? " – " + esc(q.manualReason) : ""}</span><span class="num">−${gbp(p.discount)}</span></li>` : ""}
         <li><span>Rounding to nearest £${S().rounding.to}</span><span class="num">${gbp(p.rounding)}</span></li>
         <li class="tot"><span>Total ${S().vat.apply ? "including VAT" : ""}</span><span class="num">${gbp(p.total)}</span></li></ul>
@@ -1816,7 +1823,7 @@ function viewRates(){
     <p class="hint" style="margin-top:0">Lodgement fees and other costs are not discounted.</p>
   </div></section>
   <section class="box c-green"><div class="box-h"><h2>Travel</h2></div><div class="box-b">
-    <div class="grid2">${numIn("s-mile", "mileageRate", s.mileageRate, "Mileage (£ per mile)")}${numIn("s-hour", "hourRate", s.hourRate, "Travel time (£ per hour)")}</div>
+    <div class="grid2">${numIn("s-mile", "mileageRate", s.mileageRate, "Mileage (£ per mile)")}${numIn("s-hour", "hourRate", s.hourRate, "Standard travel time rate (£ per hour)")}</div>
     <div class="grid2"><div class="field"><label for="s-base">Default start postcode</label><input id="s-base" data-s="travel.base" value="${esc(s.travel.base)}" ${dis}></div><div class="field"><label for="s-basel">Start label</label><input id="s-basel" data-s="travel.baseLabel" value="${esc(s.travel.baseLabel)}" ${dis}></div></div>
     <div class="field"><label for="s-tmode">Default journeys</label><select id="s-tmode" data-s="travel.mode" ${dis}>${opt("round", "One round trip for all buildings", s.travel.mode)}${opt("separate", "A return trip for each building", s.travel.mode)}</select></div>
     <div class="field"><label for="s-epcf">Existing EPC data folder (next to this page)</label><input id="s-epcf" data-s="epcFolder" value="${esc(s.epcFolder)}" ${dis}></div>
@@ -2025,7 +2032,7 @@ function summaryText(q){
     : `${i + 1}. ${x.l.cert}${x.col === "epc5" ? " (level 5)" : ""} – ${x.l.site || "Building " + (i + 1)} ${x.l.postcode}: ${x.area} m² × ${gbp(x.rate)}${x.overridden ? " (rate changed: " + x.l.reason + ")" : ""} = ${gbp(x.charge)}`));
   p.expenses.forEach(x => L.push(`${x.e.type}${x.e.desc ? " (" + x.e.desc + ")" : ""}: ${x.e.qty} × ${gbp(num(x.e.unit) || 0)} = ${gbp(x.amount)}`));
   if(p.discount) L.push(p.disc.label + " on card rates: −" + gbp(p.discount));
-  L.push(`Travel: ${p.tf.miles.toFixed(1)} miles × £${S().mileageRate} = ${gbp(p.mileage)}; ${hm(p.tf.hours)} × £${S().hourRate} = ${gbp(p.time)}`);
+  L.push(`Travel: ${p.tf.miles.toFixed(1)} miles × £${S().mileageRate} = ${gbp(p.mileage)}; ${hm(p.tf.hours)} × £${p.hourRate}${p.hourRateChanged ? " (hourly rate changed from £" + S().hourRate + ")" : ""} = ${gbp(p.time)}`);
   L.push("Lodgement fees: " + gbp(p.lodgement));
   L.push("Rounding: " + gbp(p.rounding)); L.push("");
   L.push("Price before VAT " + gbp(p.net)); if(S().vat.apply) L.push("Total including VAT " + gbp(p.total));
